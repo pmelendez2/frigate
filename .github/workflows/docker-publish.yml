@@ -26,6 +26,10 @@ on:
         description: Confirm ARM64 hardware test before RC publication
         required: true
         type: boolean
+      hardware_evidence:
+        description: Required-mode hardware validation JSON
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -369,6 +373,22 @@ jobs:
             echo "- ✅ $ARCH: existing CI image verified and smoke tested"
             echo "  (image ID: \`$image_id\`)"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify hardware evidence before any image push
+        env:
+          EVIDENCE: ${{ inputs.hardware_evidence }}
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run_id }}
+          CI_SHA: ${{ needs.verify.outputs.ci_sha }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/hardware-evidence.json"
+          printf '%s' "$EVIDENCE" > "$evidence"
+          image_id="$(docker image inspect frigate:ci-arm64 --format '{{.Id}}')"
+          python3 scripts/verify-hardware-evidence.py \
+            --evidence "$evidence" --run "$CI_RUN" --sha "$CI_SHA" \
+            --version "$VERSION" --image-id "$image_id" --stage rc
       - name: Push verified amd64 image to Docker Hub
         env:
           RC_TAG: ${{ needs.verify.outputs.rc_tag }}
@@ -462,10 +482,69 @@ jobs:
           image=docker.io/pmelendez2/frigate
           echo "::notice::Checking existing RC manifest $image:$RC_TAG"
           bash scripts/verify-published-image.sh "$image:$RC_TAG"
+      - name: Bind stable acceptance to the published RC digest
+        id: accepted_rc
+        env:
+          EVIDENCE: ${{ inputs.hardware_evidence }}
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run_id }}
+          CI_SHA: ${{ needs.verify.outputs.ci_sha }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          RC_TAG: ${{ needs.verify.outputs.rc_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/pmelendez2/frigate
+          ref="$image:$RC_TAG"
+          digest="$(docker buildx imagetools inspect "$ref" |
+            awk '/^Digest:/ {print $2; exit}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          dir="$(mktemp -d "$RUNNER_TEMP/stable-source.XXXXXX")"
+          trap 'rm -rf "$dir"' EXIT
+          for arch in amd64 arm64; do
+            mkdir -p "$dir/$arch"
+            gh run download "$CI_RUN" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name "frigate-image-$arch" --dir "$dir/$arch"
+          done
+          provenance="$(python3 scripts/verify-release-provenance.py \
+            --repository "$image" --index-digest "$digest" \
+            --artifact-dir "$dir" --sha "$CI_SHA" --version "$VERSION")"
+          arm="$(python3 -c '
+          import json
+          import sys
+
+          print(json.load(sys.stdin)["arm64"]["manifest"])
+          ' <<< "$provenance")"
+          image_id="$(python3 -c '
+          import json
+          import sys
+
+          print(json.load(sys.stdin)["arm64"]["image_id"])
+          ' <<< "$provenance")"
+          evidence="$RUNNER_TEMP/hardware-evidence.json"
+          printf '%s' "$EVIDENCE" > "$evidence"
+          python3 scripts/verify-hardware-evidence.py \
+            --evidence "$evidence" --run "$CI_RUN" --sha "$CI_SHA" \
+            --version "$VERSION" --image-id "$image_id" --stage stable \
+            --rc-digest "$digest" --rc-ref "$ref"
+          python3 - "$VERSION" "$arm" <<'PY'
+          import pathlib, re, sys
+          body = pathlib.Path(f'docs/releases/{sys.argv[1]}.md').read_text()
+          pattern = (
+              r"(?m)^\|\s*RC ARM64 digest\s*\|"
+              r"\s*([^|\n]+?)\s*\|\s*$"
+          )
+          matches = re.findall(pattern, body)
+          if matches != [sys.argv[2]]:
+              raise SystemExit("FAIL: Documented ARM64 digest mismatch")
+          PY
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Promote verified RC to stable without rebuilding
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           RC_TAG: ${{ needs.verify.outputs.rc_tag }}
+          ACCEPTED_DIGEST: ${{ steps.accepted_rc.outputs.digest }}
         shell: bash
         run: |
           set -euo pipefail
@@ -473,10 +552,11 @@ jobs:
           echo "::notice::Promoting $image:$RC_TAG to $image:$VERSION"
           docker buildx imagetools create \
             -t "$image:$VERSION" \
-            "$image:$RC_TAG"
+            "$image@$ACCEPTED_DIGEST"
           echo '::notice::Stable promotion completed without image rebuild'
       - name: Verify published stable manifest and report digest
         env:
+          ACCEPTED_DIGEST: ${{ steps.accepted_rc.outputs.digest }}
           VERSION: ${{ needs.verify.outputs.version }}
           RC_TAG: ${{ needs.verify.outputs.rc_tag }}
         shell: bash
@@ -492,6 +572,7 @@ jobs:
             exit 1
           }
           {
+            [[ "$digest" == "$ACCEPTED_DIGEST" ]] || exit 1
             echo '## Frigate Docker Hub stable publication'
             echo ''
             echo "- Stable tag: \`$tag\`"

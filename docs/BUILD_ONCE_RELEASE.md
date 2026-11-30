@@ -71,7 +71,8 @@ rebuild the images.
 gh workflow run docker-publish.yml \
     --repo pmelendez2/frigate --ref main \
     -f ci_run_id=REPLACE_WITH_SUCCESSFUL_MAIN_CI_RUN_ID \
-    -f stage=rc -f rc_number=1 -f hardware_verified=true
+    -f stage=rc -f rc_number=1 -f hardware_verified=true \
+    -f hardware_evidence="$(cat evidence.json)"
 ```
 
 After publication, verify the RC manifest and architecture entries:
@@ -131,7 +132,8 @@ verification before copying the RC manifest to stable:
 gh workflow run docker-publish.yml \
     --repo pmelendez2/frigate --ref main \
     -f ci_run_id=REPLACE_WITH_SUCCESSFUL_MAIN_CI_RUN_ID \
-    -f stage=stable -f rc_number=1 -f hardware_verified=true
+    -f stage=stable -f rc_number=1 -f hardware_verified=true \
+    -f hardware_evidence="$(cat evidence.json)"
 ```
 
 The stable action remotely re-tags the existing RC manifest with
@@ -180,3 +182,11 @@ After the stable workflow passes, create a GitHub Release from
 `frigate-hailort-v0.18.3-hailort-4.24.0` using `docs/releases/0.18.3-hailort-4.24.0.md` as its notes.
 Confirm the release and manifest point to the intended tested
 build. Do not mark the GitHub Release as a prerelease.
+
+See [hardware validation](HARDWARE_VALIDATION.md) for required structured evidence, retention and stage-specific checks.
+
+Before stable promotion, the workflow independently verifies both
+architecture image identities against the retained artifacts from the
+same approved CI run. Missing, duplicate or mismatched architecture
+manifests, invalid build metadata and corrupt archives block promotion.
+The ARM64 hardware acceptance gate remains mandatory.
