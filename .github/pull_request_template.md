@@ -75,6 +75,7 @@ _Please read the [contributing guidelines](https://github.com/blakeblackshear/fr
 - [ ] The code change is tested and works locally.
 - [ ] Local tests pass. **Your PR cannot be merged unless tests pass**
 - [ ] There is no commented out code in this PR.
-- [ ] I can explain every line of code in this PR if asked.
+- [ ] I have reviewed the changes and understand their purpose,
+  expected behavior, potential impact, and verification results.
 - [ ] UI changes including text have used i18n keys and have been added to the `en` locale.
 - [ ] The code has been formatted using Ruff (`ruff format frigate`)
